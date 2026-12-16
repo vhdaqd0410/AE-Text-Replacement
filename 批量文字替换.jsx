@@ -1,5 +1,13 @@
 // ============================================================
-//  批量文字替换工具  V1.1
+//  批量文字替换工具  V1.6
+//  ------------------------------------------------
+//  V1.2 变更：移除「对称对齐」功能（不再改动图层位置，只做文字替换）
+//  V1.3 变更：新增「手动批量输出」（不建 CSV，直接填人名/称号逐条渲染），
+//             输出目录/命名列/映射校验抽成公共预检，与 CSV 模式共用
+//  V1.4 变更：留空变量可选「清空文字」或「整层隐藏」，用于只出名字、不要称号的版本
+//  V1.5 变更：手动输出改成固定行数的表格（一行一条、一列一个变量），不再用逗号分隔的文本框
+//  V1.6 变更：主界面可设置输出目录（写 OutputModule.file）、可打开输出目录，
+//             可勾选「渲染完成后自动打开目录」
 //  ------------------------------------------------
 //  功能：
 //   1. 递归扫描当前合成及其预合成中的全部文字层
@@ -51,142 +59,6 @@ function BT_UpdateProgress(done, total, msg) {
         if (BT_ProgressText) BT_ProgressText.graphics.updateNow();
         if (BT_ProgressStatus) BT_ProgressStatus.graphics.updateNow();
     } catch (e) {}
-}
-
-// ============================================================
-//  对称对齐配置（称号/人名以参考图层为中心左右对称排列）
-// ============================================================
-var BT_AlignEnabled = false;      // 是否启用自动对称对齐（默认关闭：只替换文字，不动位置）
-var BT_RefLayerName = "op光";     // 参考图层名（屏幕正中央的那个图层）
-var BT_LeftVarName = "称号";      // 放在参考图层左侧的变量名
-var BT_RightVarName = "中文名";   // 放在参考图层右侧的变量名（人名）
-var BT_Gap = 20;                  // 称号/人名与参考图层中心之间的水平间距（像素）
-var BT_LeftOffset = 0;            // 称号的额外水平偏移（正值向右，负值向左）
-var BT_RightOffset = 0;           // 人名的额外水平偏移（正值向右，负值向左）
-var BT_DebugAlign = false;        // 是否在对齐时弹出诊断信息（定位问题用）
-
-// 在指定合成中按名字查找图层（大小写不敏感、去除首尾空格）
-function BT_FindLayerByName(comp, name) {
-    if (!comp) return null;
-    var target = (name || "").replace(/^\s+|\s+$/g, "").toLowerCase();
-    if (!target) return null;
-    for (var i = 1; i <= comp.numLayers; i++) {
-        var l = comp.layers[i];
-        try {
-            var ln = (l.name || "").replace(/^\s+|\s+$/g, "").toLowerCase();
-            if (ln === target) return l;
-        } catch (e) {}
-    }
-    return null;
-}
-
-// 核心对齐：以参考图层（如 op光）为对称中心，把"左侧变量"的文字右边缘、以及"右侧变量"的
-// 文字左边缘，分别摆到距中心 gap 的位置；同时两者垂直中心都对齐到参考图层的垂直中心。
-// 只调整 position，不改锚点，因此不会造成锚点相关的跑偏。
-// 参数：
-//   resolvedLayers  { key -> 图层对象 }（已在 BT_ProcessRows 解析好）
-//   comp            当前模板合成
-// 返回 { ok: bool, msg: string }
-function BT_AlignToReference(resolvedLayers, comp) {
-    if (!BT_AlignEnabled) return { ok: true, msg: "对齐已关闭" };
-    if (!comp) return { ok: false, msg: "无有效合成" };
-
-    // 1. 找参考图层（op光）
-    var refLayer = BT_FindLayerByName(comp, BT_RefLayerName);
-    if (!refLayer) return { ok: false, msg: "未找到参考图层 \"" + BT_RefLayerName + "\"" };
-
-    // 参考图层的合成坐标（中心）
-    var refPos = null;
-    try {
-        var posProp = refLayer.property("ADBE Transform Group").property("ADBE Position");
-        if (posProp) refPos = posProp.value;
-        else if (refLayer.position !== undefined) refPos = refLayer.position.value;
-    } catch (e) {}
-    if (!refPos) return { ok: false, msg: "无法读取参考图层 \"" + BT_RefLayerName + "\" 的位置" };
-    var refX = refPos[0];
-    var refY = refPos[1];
-
-    // 2. 找到左侧、右侧变量对应的图层
-    var leftLayer = null, rightLayer = null;
-    for (var k in BT_MappingConfig) {
-        var vn = BT_MappingConfig[k];
-        var l = resolvedLayers[k];
-        if (!l) continue;
-        if (vn === BT_LeftVarName) leftLayer = l;
-        else if (vn === BT_RightVarName) rightLayer = l;
-    }
-
-    var gap = (typeof BT_Gap === "number") ? BT_Gap : 20;
-    var leftOff = (typeof BT_LeftOffset === "number") ? BT_LeftOffset : 0;
-    var rightOff = (typeof BT_RightOffset === "number") ? BT_RightOffset : 0;
-    var msgs = [];
-
-    // 3. 左侧变量：文字水平中心对齐到 refX - gap（再叠加左侧额外偏移）
-    if (leftLayer) {
-        var r1 = BT_AlignLayerCenter(leftLayer, refX - gap + leftOff, refY, comp);
-        msgs.push("称号(" + leftLayer.name + "): " + r1.msg);
-    } else {
-        msgs.push("未找到左侧变量 \"" + BT_LeftVarName + "\" 对应的图层");
-    }
-
-    // 4. 右侧变量：文字水平中心对齐到 refX + gap（再叠加右侧额外偏移）
-    if (rightLayer) {
-        var r2 = BT_AlignLayerCenter(rightLayer, refX + gap + rightOff, refY, comp);
-        msgs.push("人名(" + rightLayer.name + "): " + r2.msg);
-    } else {
-        msgs.push("未找到右侧变量 \"" + BT_RightVarName + "\" 对应的图层");
-    }
-
-    // 诊断信息头部：参考图层位置
-    var head = "参考[" + BT_RefLayerName + "] pos=(" + Math.round(refX) + "," + Math.round(refY) + ") 错开=" + gap + " 左偏=" + leftOff + " 右偏=" + rightOff;
-    return { ok: true, msg: head + "\n" + msgs.join("\n") };
-}
-
-// 把文字层的水平中心和垂直中心都对齐到目标 (targetX, targetY)。
-// 用 sourceRectAtTime 计算文字的几何中心，再补偿锚点偏移，得到正确的 position。
-// 不改锚点（保持模板原有锚点/对齐方式）。
-// 返回 { ok, msg }
-function BT_AlignLayerCenter(layer, targetX, targetY, comp) {
-    try {
-        if (!layer) return { ok: false, msg: "图层为空" };
-
-        // 读取当前锚点（不动它）
-        var ax = 0, ay = 0;
-        try {
-            if (layer.anchorPoint !== undefined) {
-                var apv = layer.anchorPoint.value;
-                ax = apv[0]; ay = apv[1];
-            }
-        } catch (e) {}
-
-        var t = comp ? comp.time : 0;
-        var rect = layer.sourceRectAtTime(t, true);
-        if (!rect) return { ok: false, msg: "无法读取文字包围盒" };
-
-        // 文字的几何中心（相对图层原点）
-        var centerX = rect.left + rect.width / 2;
-        var centerY = rect.top + rect.height / 2;
-
-        // 文字中心相对锚点的偏移
-        var offX = centerX - ax;
-        var offY = centerY - ay;
-
-        // 目标 position：让文字中心落在 (targetX, targetY)
-        //   文字中心(合成坐标) = position + off  =>  position = target - off
-        var px = targetX - offX;
-        var py = targetY - offY;
-
-        var posProp = layer.property("ADBE Transform Group").property("ADBE Position");
-        if (posProp) posProp.setValue([px, py]);
-        else if (layer.position !== undefined) layer.position.setValue([px, py]);
-
-        if (BT_DebugAlign) {
-            return { ok: true, msg: layer.name + " | 锚点=(" + Math.round(ax) + "," + Math.round(ay) + ") 文字中心=(" + Math.round(centerX) + "," + Math.round(centerY) + ") → position=(" + Math.round(px) + "," + Math.round(py) + ")" };
-        }
-        return { ok: true, msg: "已居中(" + Math.round(targetX) + "," + Math.round(targetY) + ")" };
-    } catch (e) {
-        return { ok: false, msg: "对齐出错: " + e.message };
-    }
 }
 
 // 图层唯一标识：记录"合成项目索引 + 逐级图层索引路径"
@@ -991,59 +863,414 @@ function BT_BatchFill(ui) {
         return;
     }
 
-    // ===== 输出设置（精简）：不再让用户选输出目录（产物实际输出到模板旧路径）=====
-    // 用项目文件所在目录作为默认输出目录（仅用于记录，实际渲染由 AE 决定）
-    var outDir = "";
-    try {
-        var projFile = app.project.file;
-        if (projFile) {
-            outDir = new Folder(projFile.parent).fsName;
-        } else {
-            outDir = Folder.myDocuments.fsName;
+    // 输出目录 / 命名列 / 映射可解析性：统一走公共预检（与手动批量输出共用）
+    var pc = BT_PrecheckRender(header, ["中文名"]);
+    if (!pc) return;
+
+    // 进入批量处理（BT_ProcessRows 内部会逐行渲染并弹出完成提示）
+    BT_ProcessRows(rows, header, mapToCol, pc.nameColIdx, pc.outDir);
+}
+
+// ============================================================
+//  手动批量输出（不依赖 CSV，直接填人名/称号逐条渲染）
+// ============================================================
+
+// 变量名的推荐列顺序权重：人名类在前、称号类在后，其余按字符编码排在最后。
+// 映射对象没有顺序保证，靠这个函数把列顺序固定下来，每次打开都一样。
+function BT_VarWeight(v) {
+    var pref = ["人名", "中文名", "姓名", "名字", "英文名",
+                "称号", "职务", "身份", "标签"];
+    for (var i = 0; i < pref.length; i++) {
+        if (v === pref[i]) return i;
+    }
+    return 100;
+}
+
+// 取当前映射里的变量名（去重 + 固定排序）
+function BT_GetMappingVars() {
+    var seen = {}, arr = [];
+    for (var k in BT_MappingConfig) {
+        var v = BT_MappingConfig[k];
+        if (!v) continue;
+        if (seen[v]) continue;
+        seen[v] = true;
+        arr.push(v);
+    }
+    arr.sort(function (a, b) {
+        var pa = BT_VarWeight(a), pb = BT_VarWeight(b);
+        if (pa !== pb) return pa - pb;
+        return a < b ? -1 : (a > b ? 1 : 0);
+    });
+    return arr;
+}
+
+// 命名列：按候选名依次匹配，匹配不到用第一列
+function BT_PickNameColumn(headers, preferNames) {
+    var prefs = (preferNames && preferNames.length > 0) ? preferNames : ["中文名"];
+    for (var i = 0; i < prefs.length; i++) {
+        for (var j = 0; j < headers.length; j++) {
+            if (BT_TrimLine(headers[j] || "") === prefs[i]) return j;
         }
+    }
+    return 0;
+}
+
+function BT_TrimLine(s) {
+    return String(s === null || s === undefined ? "" : s).replace(/^[ \t\u3000]+|[ \t\u3000]+$/g, "");
+}
+
+// 手动列表草稿（与映射配置同目录，随脚本走）
+function BT_ManualFilePath() {
+    try {
+        var f = new File($.fileName);
+        return f.path + "/_手动批量输出_草稿.txt";
     } catch (e) {
-        outDir = Folder.myDocuments.fsName;
+        return Folder.myDocuments.fsName + "/_手动批量输出_草稿.txt";
     }
-    BT_OutputDir = outDir;
+}
 
-    // 命名列：固定使用"中文名"列；若无则用第一列
-    var nameColChoice = -1;
-    for (var ni = 0; ni < header.length; ni++) {
-        var hvName = (header[ni] || "").replace(/^\s+|\s+$/g, "");
-        if (hvName === "中文名") { nameColChoice = ni; break; }
+function BT_LoadManualDraft() {
+    try {
+        var f = new File(BT_ManualFilePath());
+        if (f.exists && f.open("r")) {
+            var c = f.read();
+            f.close();
+            return c;
+        }
+    } catch (e) {}
+    return "";
+}
+
+function BT_SaveManualDraft(text) {
+    try {
+        var f = new File(BT_ManualFilePath());
+        if (f.open("w")) {
+            f.write(text);
+            f.close();
+            return true;
+        }
+    } catch (e) {}
+    return false;
+}
+
+// ============================================================
+//  全局设置（输出目录 / 渲染后打开目录），存脚本同目录的 txt
+// ============================================================
+var BT_SettingsOutputDir = "";      // 空 = 沿用模板输出模块自己的路径
+var BT_SettingsOpenAfter = true;    // 渲染完成后自动打开输出目录
+var BT_LastUsedDir = "";            // 本次批量实际落盘的目录
+var BT_RenderFallbackCount = 0;     // 有目录设置但 AE 未接受、落回模板路径的条数
+
+function BT_SettingsFilePath() {
+    try {
+        var f = new File($.fileName);
+        return f.path + "/_批量文字替换_设置.txt";
+    } catch (e) {
+        return Folder.myDocuments.fsName + "/_批量文字替换_设置.txt";
     }
-    if (nameColChoice < 0) nameColChoice = 0;
-    BT_NameColumn = header[nameColChoice];
+}
 
-    // 验证映射 key 能否在模板合成中解析（提前诊断，避免每行都失败）
+function BT_LoadSettings() {
+    try {
+        var f = new File(BT_SettingsFilePath());
+        if (!f.exists) return false;
+        f.encoding = "UTF-8";
+        if (!f.open("r")) return false;
+        var raw = f.read();
+        f.close();
+        var lines = String(raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+        for (var i = 0; i < lines.length; i++) {
+            var p = lines[i].indexOf("=");
+            if (p <= 0) continue;
+            var k = BT_TrimLine(lines[i].substring(0, p));
+            var v = BT_TrimLine(lines[i].substring(p + 1));
+            if (k === "outputDir") BT_SettingsOutputDir = v;
+            else if (k === "openAfterRender") BT_SettingsOpenAfter = (v !== "0");
+        }
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function BT_SaveSettings() {
+    try {
+        var f = new File(BT_SettingsFilePath());
+        f.encoding = "UTF-8";
+        if (f.open("w")) {
+            f.write("outputDir=" + BT_SettingsOutputDir + "\n");
+            f.write("openAfterRender=" + (BT_SettingsOpenAfter ? "1" : "0") + "\n");
+            f.close();
+            return true;
+        }
+    } catch (e) {}
+    return false;
+}
+
+// 在资源管理器里打开目录
+function BT_OpenFolderPath(path) {
+    try {
+        if (!path) return false;
+        var fo = new Folder(path);
+        if (!fo.exists) return false;
+        fo.execute();
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+// 渲染前公共预检：输出目录、命名列、映射能否解析到当前模板
+//   headers: 列名数组；preferNames: 优先用作文件名的列名候选
+//   通过返回 { outDir, nameColIdx }，失败返回 null（内部已弹提示）
+function BT_PrecheckRender(headers, preferNames) {
     var tplComp = app.project.activeItem;
     if (!tplComp || !(tplComp instanceof CompItem)) {
         alert("请先打开要渲染的模板合成（当前激活的合成）");
-        return;
-    }
-    var diagBad = [];
-    for (var dk in BT_MappingConfig) {
-        var dl = null;
-        try {
-            dl = BT_ResolveLayer(dk);
-        } catch (e) {
-            dl = null;
-        }
-        if (!dl) {
-            diagBad.push(BT_MappingConfig[dk] + " (key=" + dk + ")");
-        }
-    }
-    if (diagBad.length > 0) {
-        alert("以下映射无法在模板合成中找到对应文字层：\n" + diagBad.join("\n") + "\n\n请重新打开模板合成并【刷新】后重新映射。");
-        return;
+        return null;
     }
 
-    // 进入批量处理（BT_ProcessRows 内部会逐行渲染并弹出完成提示）
-    BT_ProcessRows(rows, header, mapToCol, nameColChoice, outDir.fsName);
+    // 输出目录：优先用界面里设的；留空则沿用模板输出模块自己的路径
+    var outDir = "";
+    if (BT_SettingsOutputDir) {
+        var fo = new Folder(BT_SettingsOutputDir);
+        if (!fo.exists) {
+            try { fo.create(); } catch (e0) {}
+        }
+        if (!fo.exists) {
+            alert("输出目录不存在，也无法创建：\n" + BT_SettingsOutputDir +
+                  "\n\n请在主界面重新选择，或把输出目录清空（清空则沿用模板原来的路径）。");
+            return null;
+        }
+        outDir = fo.fsName;
+    }
+    BT_OutputDir = outDir;
+
+    var nameColIdx = BT_PickNameColumn(headers, preferNames);
+    BT_NameColumn = headers[nameColIdx];
+
+    var bad = [];
+    for (var k in BT_MappingConfig) {
+        var l = null;
+        try { l = BT_ResolveLayer(k); } catch (e) { l = null; }
+        if (!l) bad.push(BT_MappingConfig[k]);
+    }
+    if (bad.length > 0) {
+        alert("以下映射无法在模板合成中找到对应文字层：\n" + bad.join("\n") +
+              "\n\n请重新打开模板合成并【刷新】后重新映射。");
+        return null;
+    }
+    return { outDir: outDir, nameColIdx: nameColIdx };
 }
 
-// 恢复图层到原始文字（以及原始 position，若已记录）
-// originals: key -> {layer: 图层对象, text: 原始文本, pos: 原始位置数组（可选）}
+// 手动批量输出：留空处理方式在本次 AE 会话内记住（重启 AE 回到默认「清空文字」）
+var BT_ManualEmptyMode = "clear";
+
+// 手动批量输出窗口：固定行数的表格，一行一条，一列一个变量
+function BT_ManualFill(ui) {
+    if (BT_CountMapping() === 0) {
+        alert("请先配置变量映射（点「1.变量映射配置」）。\n手动输出也要靠映射才知道文字填到哪一层。");
+        return;
+    }
+    var pruned = BT_PruneInvalidMappings();
+    if (pruned > 0) {
+        alert("检测到 " + pruned + " 条映射已失效（可能是换了模板或项目文件），已自动清除。\n请重新配置映射后再用手动输出。");
+    }
+    var vars = BT_GetMappingVars();
+    if (vars.length === 0) {
+        alert("没有可用的变量，请先配置变量映射");
+        return;
+    }
+
+    var colCount = vars.length;
+    var ROWS = 12;
+    var X0 = 10, X1 = 710, NUMW = 26, ROWH = 24;
+    var cellW = Math.floor((X1 - X0 - NUMW) / colCount);
+
+    var win = new Window("palette", "手动批量输出", [0, 0, 720, 492]);
+    win.add("statictext", [X0, 8, X1, 30],
+        "每行一条：一行填一个人，左边是人名、右边是称号。空格子会跳过。最多 " + ROWS + " 行，更多请走 CSV 模式。");
+
+    // 表头
+    var headY = 34;
+    var hNum = win.add("statictext", [X0, headY, X0 + NUMW, headY + 20], "#");
+    hNum.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 10);
+    for (var c = 0; c < colCount; c++) {
+        var hx = X0 + NUMW + c * cellW;
+        var head = win.add("statictext", [hx, headY, hx + cellW - 6, headY + 20], vars[c]);
+        head.graphics.font = ScriptUI.newFont("Microsoft YaHei", "bold", 11);
+    }
+
+    // 表格主体
+    var gridY = headY + 22;
+    var cells = [];
+    for (var r = 0; r < ROWS; r++) {
+        var ry = gridY + r * ROWH;
+        var numTxt = win.add("statictext", [X0, ry + 3, X0 + NUMW, ry + 21], String(r + 1));
+        numTxt.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 10);
+        var rowCells = [];
+        for (var c2 = 0; c2 < colCount; c2++) {
+            var cx = X0 + NUMW + c2 * cellW;
+            var et = win.add("edittext", [cx, ry, cx + cellW - 6, ry + 22], "");
+            et.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
+            rowCells.push(et);
+        }
+        cells.push(rowCells);
+    }
+
+    var bottom = gridY + ROWS * ROWH;
+
+    var tipText = win.add("statictext", [X0, bottom + 2, X1, bottom + 22],
+        "空行自动跳过；Tab 可以在格子之间跳；填完自动存草稿，下次打开还在。", {multiline: true});
+    tipText.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
+
+    win.add("statictext", [X0, bottom + 28, 80, bottom + 50], "命名列");
+    var nameDrop = win.add("dropdownlist", [85, bottom + 28, 300, bottom + 50], []);
+    for (var vi = 0; vi < colCount; vi++) nameDrop.add("item", vars[vi]);
+    nameDrop.selection = BT_PickNameColumn(vars, ["人名", "中文名", "姓名", "名字", "name"]);
+    var nameHint = win.add("statictext", [310, bottom + 28, X1, bottom + 50],
+        "产物文件名取这一列的值", {multiline: true});
+    nameHint.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
+
+    win.add("statictext", [X0, bottom + 56, 80, bottom + 78], "留空时");
+    var emptyDrop = win.add("dropdownlist", [85, bottom + 56, 300, bottom + 78],
+        ["清空文字", "隐藏图层"]);
+    emptyDrop.selection = (BT_ManualEmptyMode === "hide") ? 1 : 0;
+    var emptyHint = win.add("statictext", [310, bottom + 56, X1, bottom + 78],
+        "留空的列清空文字，还是整层隐藏", {multiline: true});
+    emptyHint.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
+
+    var goBtn = win.add("button", [X0, bottom + 86, 200, bottom + 114], "开始批量渲染");
+    goBtn.graphics.font = ScriptUI.newFont("Microsoft YaHei", "bold", 12);
+    var clearBtn = win.add("button", [210, bottom + 86, 310, bottom + 114], "清空全部");
+    var closeBtn = win.add("button", [320, bottom + 86, 420, bottom + 114], "关闭");
+    var footText = win.add("statictext", [430, bottom + 88, X1, bottom + 112],
+        "渲染规则与 CSV 模式一致", {multiline: true});
+    footText.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
+
+    function currentNameIdx() {
+        var s = nameDrop.selection;
+        return s ? s.index : 0;
+    }
+
+    // 表格 -> 草稿文本（制表符分隔，一行一条）
+    function gridText() {
+        var out = [];
+        for (var r = 0; r < ROWS; r++) {
+            var line = [];
+            for (var c = 0; c < colCount; c++) line.push(cells[r][c].text);
+            out.push(line.join("\t"));
+        }
+        return out.join("\n");
+    }
+
+    // 草稿文本 -> 表格
+    function fillGrid(text) {
+        var res = { filled: 0, dropped: 0 };
+        if (!text) return res;
+        var lines = String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+        var g = 0;
+        for (var i = 0; i < lines.length; i++) {
+            if (BT_TrimLine(lines[i]) === "") continue;
+            if (g >= ROWS) { res.dropped++; continue; }
+            var f = lines[i].split("\t");
+            for (var c = 0; c < colCount; c++) {
+                cells[g][c].text = (c < f.length) ? BT_TrimLine(f[c]) : "";
+            }
+            g++;
+            res.filled++;
+        }
+        return res;
+    }
+
+    // 读表格：跳过空行；命名列为空的行单独拎出来报错
+    function collect() {
+        var out = { rows: [], badRows: [] };
+        var nameIdx = currentNameIdx();
+        for (var r = 0; r < ROWS; r++) {
+            var vals = [], any = false;
+            for (var c = 0; c < colCount; c++) {
+                var v = BT_TrimLine(cells[r][c].text);
+                vals.push(v);
+                if (v !== "") any = true;
+            }
+            if (!any) continue;
+            if (vals[nameIdx] === "") { out.badRows.push(r + 1); continue; }
+            out.rows.push(vals);
+        }
+        return out;
+    }
+
+    emptyDrop.onChange = function () {
+        BT_ManualEmptyMode = (emptyDrop.selection && emptyDrop.selection.index === 1) ? "hide" : "clear";
+    };
+
+    goBtn.onClick = function () {
+        var got = collect();
+        if (got.badRows.length > 0) {
+            alert("第 " + got.badRows.join("、") + " 行没填「" + vars[currentNameIdx()] + "」。\n产物会重名，请补上，或者把整行清空。");
+            return;
+        }
+        if (got.rows.length === 0) {
+            alert("还没有内容，先在表格里填几行。");
+            return;
+        }
+        var pc = BT_PrecheckRender(vars, ["人名", "中文名", "姓名", "名字", "name"]);
+        if (!pc) return;
+
+        var nameIdx = currentNameIdx();
+        BT_NameColumn = vars[nameIdx];
+        var mapToCol = {};
+        for (var i = 0; i < colCount; i++) mapToCol[vars[i]] = i;
+
+        var pv = "";
+        var pvCount = got.rows.length < 8 ? got.rows.length : 8;
+        for (var q = 0; q < pvCount; q++) pv += "  " + got.rows[q].join(" | ") + "\n";
+        if (got.rows.length > pvCount) pv += "  ...等共 " + got.rows.length + " 条\n";
+
+        var okGo = confirm("即将渲染 " + got.rows.length + " 条：\n\n" + pv +
+            "\n文件名取「" + vars[nameIdx] + "」列。\n" +
+            "产物位置沿用模板已有的输出设置。\n\n点【确定】开始。");
+        if (!okGo) return;
+
+        BT_SaveManualDraft(gridText());
+        BT_ProcessRows(got.rows, vars, mapToCol, nameIdx, pc.outDir, BT_ManualEmptyMode);
+        if (ui && ui.statusText) {
+            ui.statusText.text = "状态：手动输出完成 " + got.rows.length + " 条";
+        }
+    };
+
+    clearBtn.onClick = function () {
+        for (var r = 0; r < ROWS; r++) {
+            for (var c = 0; c < colCount; c++) cells[r][c].text = "";
+        }
+        BT_SaveManualDraft("");
+    };
+
+    closeBtn.onClick = function () {
+        BT_SaveManualDraft(gridText());
+        win.close();
+    };
+    win.onClose = function () {
+        BT_SaveManualDraft(gridText());
+        return true;
+    };
+
+    // 回填上次的草稿
+    var draft = BT_LoadManualDraft();
+    if (draft) {
+        var res = fillGrid(draft);
+        if (res.dropped > 0) {
+            alert("草稿里有 " + (res.filled + res.dropped) + " 条，表格只显示前 " + ROWS + " 条，超出的没有载入。");
+        }
+    }
+
+    win.center();
+    win.show();
+}
+
+// 恢复图层到原始文字
+// originals: key -> {layer: 图层对象, text: 原始文本}
 function BT_RestoreLayers(originals) {
     if (!originals) return;
     for (var rk in originals) {
@@ -1052,13 +1279,8 @@ function BT_RestoreLayers(originals) {
             if (rec.text !== null) {
                 BT_SetSourceText(rec.layer, rec.text);
             }
-            // 恢复原始 position（对齐功能会改 position，逐行渲染需还原）
-            if (rec.pos) {
-                try {
-                    var pp = rec.layer.property("ADBE Transform Group").property("ADBE Position");
-                    if (pp) pp.setValue(rec.pos);
-                    else if (rec.layer.position !== undefined) rec.layer.position.setValue(rec.pos);
-                } catch (e) {}
+            if (rec.en !== undefined && rec.en !== null) {
+                try { rec.layer.enabled = rec.en; } catch (e) {}
             }
         }
     }
@@ -1070,7 +1292,7 @@ function BT_RestoreLayers(originals) {
 // 无法通过"副本隔离"实现批量渲染（撤销填充会污染副本）。
 // 因此采用逐行渲染：每行填充后立即渲染输出，渲染完成后再恢复模板处理下一行。
 // 每行渲染时模板内容就是该行的正确内容，保证每个产物正确。
-function BT_ProcessRows(rows, header, mapToCol, nameColIdx, outDir) {
+function BT_ProcessRows(rows, header, mapToCol, nameColIdx, outDir, emptyMode) {
     var allOk = true;
     var failRows = [];
     var successCount = 0;
@@ -1081,6 +1303,20 @@ function BT_ProcessRows(rows, header, mapToCol, nameColIdx, outDir) {
         return false;
     }
     var rq = app.project.renderQueue;
+    BT_RenderFallbackCount = 0;
+    BT_LastUsedDir = "";
+    // emptyMode: "clear"（默认，留空就清空文字）| "hide"（留空整层隐藏，用于只出名字的版本）
+    var hideEmpty = (emptyMode === "hide");
+    // 隐藏模式下整批要能还原：先记下每个映射图层最初的显示状态
+    var initEnabled = {};
+    if (hideEmpty) {
+        for (var ik in BT_MappingConfig) {
+            var il = BT_ResolveLayer(ik);
+            if (il) {
+                try { initEnabled[ik] = il.enabled; } catch (e) {}
+            }
+        }
+    }
 
     // 0. 清空渲染队列：删除所有旧渲染项，避免旧项（含模板乱码输出路径）被误渲染干扰。
     var removedCount = 0;
@@ -1121,29 +1357,32 @@ function BT_ProcessRows(rows, header, mapToCol, nameColIdx, outDir) {
 
         // 0. 解析所有映射图层并记录原始文字（缓存图层对象，填充/验证/恢复复用，避免重复解析）
         var resolvedLayers = {}; // key -> 图层对象
-        var originals = {};      // key -> {layer, text, pos}
+        var originals = {};      // key -> {layer, text}
         for (var omk in BT_MappingConfig) {
             var ol = BT_ResolveLayer(omk);
             resolvedLayers[omk] = ol;
-            var opos = null;
-            if (ol) {
-                try {
-                    var opp = ol.property("ADBE Transform Group").property("ADBE Position");
-                    if (opp) opos = opp.value;
-                    else if (ol.position !== undefined) opos = ol.position.value;
-                } catch (e) {}
-            }
-            originals[omk] = { layer: ol, text: ol ? BT_GetSourceText(ol) : null, pos: opos };
+            originals[omk] = { layer: ol, text: ol ? BT_GetSourceText(ol) : null, en: initEnabled[omk] };
         }
 
         // 1. 在原始模板合成中填充
         var fillErrors = [];
+        var skipVerify = {};   // 留空被隐藏的变量不参与文字校验
         for (var mk in BT_MappingConfig) {
             var vn = BT_MappingConfig[mk];
             var colIdx = mapToCol[vn];
             var val = (colIdx !== undefined && colIdx < row.length) ? row[colIdx] : "";
             var layer = resolvedLayers[mk];
             if (layer) {
+                if (hideEmpty) {
+                    if (val === "") {
+                        // 留空：整层不显示，文字保持模板原样（避免空字露出底板）
+                        try { layer.enabled = false; } catch (e) {}
+                        skipVerify[vn] = true;
+                        continue;
+                    }
+                    // 有值：确保这一层显示（模板里可能被关过，不能让数据被模板开关吃掉）
+                    try { layer.enabled = true; } catch (e) {}
+                }
                 if (!BT_SetSourceText(layer, val)) {
                     fillErrors.push(vn + "(图层:" + layer.name + ", 赋值失败)");
                 }
@@ -1159,19 +1398,11 @@ function BT_ProcessRows(rows, header, mapToCol, nameColIdx, outDir) {
             continue;
         }
 
-        // 1.5 对称对齐：以参考图层（op光）为中心，把称号/人名左右对称摆放
-        var alignResult = BT_AlignToReference(resolvedLayers, templateComp);
-        if (BT_DebugAlign) {
-            alert("【对齐诊断】第 " + (r+1) + " 行\n" + alignResult.msg);
-        } else if (!alignResult.ok) {
-            // 对齐失败不中断渲染，仅提示（记录到进度状态）
-            BT_UpdateProgress(successCount, rows.length, "第 " + (r+1) + " 行 对齐提示：" + alignResult.msg);
-        }
-
         // 2. 验证填充是否正确
         var verifyErrors = [];
         for (var mk2 in BT_MappingConfig) {
             var vn2 = BT_MappingConfig[mk2];
+            if (skipVerify[vn2]) continue;
             var colIdx2 = mapToCol[vn2];
             var expect = (colIdx2 !== undefined && colIdx2 < row.length) ? row[colIdx2] : "";
             var layer2 = resolvedLayers[mk2];
@@ -1216,19 +1447,32 @@ function BT_ProcessRows(rows, header, mapToCol, nameColIdx, outDir) {
         alert("以下行处理存在问题：\n" + failRows.join("\n"));
     }
     BT_UpdateProgress(rows.length, rows.length, "全部处理完成，成功 " + successCount + " 行，失败 " + failRows.length + " 行");
-    alert("批量处理完成：\n成功 " + successCount + " 行，失败 " + failRows.length + " 行。\n产物已输出到：" + outDir + "\n（若脚本执行慢，属正常现象，每行需渲染后才能继续）");
+    var doneMsg = "批量处理完成：\n成功 " + successCount + " 行，失败 " + failRows.length + " 行。";
+    if (BT_LastUsedDir) doneMsg += "\n产物目录：" + BT_LastUsedDir;
+    if (BT_RenderFallbackCount > 0) {
+        doneMsg += "\n\n注意：有 " + BT_RenderFallbackCount + " 条 AE 没有接受指定的输出目录，落在了模板原来的路径里。";
+    }
+    doneMsg += "\n（每行要渲完才能继续，慢属正常）";
+    alert(doneMsg);
+    if (BT_SettingsOpenAfter && BT_LastUsedDir && successCount > 0) {
+        BT_OpenFolderPath(BT_LastUsedDir);
+    }
     return allOk;
 }
 
 // 将指定合成加入渲染队列并同步渲染这一行
 // 返回 true 表示渲染成功，false 表示失败/被取消
-// 说明：AE 渲染时坚持输出到模板输出模块保存的旧路径，脚本无法通过 om.file 控制输出目录。
-// 因此这里不再设置 om.file，只通过"临时改合成名"解决产物命名（AE 用合成名作为默认输出名）。
+// 输出路径：优先把 OutputModule.file 指到目标目录并读回校验；
+// AE 若不接受，退回"临时改合成名"让产物叫对名字（目录仍是模板原路径，会计数提示）。
 function BT_RenderRow(rq, comp, outDir, baseName, rowNum) {
     var item = null;
+    var originalCompName = null;
     try {
         item = rq.items.add(comp);
-        var om = item.outputModule;
+        // outputModule 是方法；取不到就当作没有（不能把方法本身当对象用，否则会误判写入成功）
+        var om = null;
+        try { om = item.outputModule(1); } catch (e) { om = null; }
+        if (om instanceof Function) om = null;
 
         // 渲染范围：优先用合成工作区（入点/出点），否则全时长
         try {
@@ -1238,34 +1482,63 @@ function BT_RenderRow(rq, comp, outDir, baseName, rowNum) {
             item.timeSpanStart = 0;
             item.timeSpanDuration = comp.duration;
         }
-        item.name = "批量-" + baseName;
         item.render = true;
 
-        // ---- 关键：临时把合成名改为中文名，让 AE 输出时用中文名命名 ----
-        var originalCompName = comp.name;
-        try { comp.name = baseName; } catch (e) {}
+        // 记下模板输出路径与扩展名（扩展名沿用模板，格式不会对不上）
+        var ext = ".mov";
+        var tplDir = "";
+        try {
+            var cur = om.file;
+            if (cur && cur.name) {
+                tplDir = cur.path;
+                var dot = cur.name.lastIndexOf(".");
+                if (dot > 0) ext = cur.name.substring(dot);
+            }
+        } catch (e) {}
 
-        // 只渲染当前项：尝试把其它项设为不渲染。
-        // 注意：状态为"渲染中/完成/停止"的项无法修改 render，需跳过，否则报错。
+        // 1) 尝试直接写到你设置的目录
+        var usedFile = false;
+        if (outDir) {
+            try {
+                var target = new File(outDir + "/" + baseName + ext);
+                om.file = target;
+                var back = om.file;
+                var gotPath = (back && back.fsName) ? back.fsName.replace(/\\/g, "/").toLowerCase() : "";
+                var wantPath = target.fsName.replace(/\\/g, "/").toLowerCase();
+                if (gotPath === wantPath) {
+                    usedFile = true;
+                    BT_LastUsedDir = outDir;
+                }
+            } catch (e2) {
+                usedFile = false;
+            }
+        }
+        if (!usedFile) {
+            if (outDir) BT_RenderFallbackCount++;
+            if (tplDir) BT_LastUsedDir = tplDir;
+        }
+
+        // 2) 没走到指定目录时，靠临时改合成名让产物叫对名字
+        originalCompName = comp.name;
+        if (!usedFile) {
+            try { comp.name = baseName; } catch (e) {}
+        }
+
+        // 3) 只渲染当前项
         for (var i = 1; i <= rq.numItems; i++) {
             var other = rq.item(i);
             if (other === item) continue;
             try {
                 var otherStatus = other.status;
-                // 状态 1=等待 2=待输出 3=渲染中 4=完成 5=出错 6=停止
                 if (otherStatus === 1 || otherStatus === 2) {
                     other.render = false;
                 }
             } catch (e) {}
         }
 
-        // 启动渲染（AE 中 render() 同步阻塞，渲染完成才返回）
+        // 4) 启动渲染（同步阻塞）
         rq.render();
 
-        // 恢复合成原名
-        try { comp.name = originalCompName; } catch (e) {}
-
-        // 渲染完成判断：只要不是明确错误/停止状态即视为成功
         var finalStatus = item.status;
         var ok = !(finalStatus === 5 || finalStatus === 6);
         if (!ok) {
@@ -1279,6 +1552,9 @@ function BT_RenderRow(rq, comp, outDir, baseName, rowNum) {
         alert("渲染第" + rowNum + "行出错：" + e.message);
         return false;
     } finally {
+        if (originalCompName !== null) {
+            try { comp.name = originalCompName; } catch (e) {}
+        }
         try {
             if (item) item.remove();
         } catch (e) {}
@@ -1296,8 +1572,9 @@ function BT_SanitizeFilename(name) {
 //  主界面
 // ============================================================
 function BT_CreateUI() {
+    BT_LoadSettings();
     var isPanelMode = (this instanceof Panel);
-    var container = isPanelMode ? this : new Window("palette", "批量文字替换工具", [0, 0, 560, 736], {resizeable: true});
+    var container = isPanelMode ? this : new Window("palette", "批量文字替换工具", [0, 0, 560, 760], {resizeable: true});
 
     // ===== 顶部标题 =====
     var title = container.add("statictext", [8, 6, 280, 28], "批量文字替换工具");
@@ -1340,55 +1617,43 @@ function BT_CreateUI() {
     var batchInfo = container.add("statictext", [170, 494, 545, 516], "选CSV→确认→自动逐行渲染，文件名取中文名列", {multiline:true});
     batchInfo.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
 
-    // ===== 对称对齐设置（称号/人名以参考图层 op光 为中心左右对称） =====
-    var alignChk = container.add("checkbox", [8, 524, 180, 546], "对称对齐（以op光为中心）");
-    alignChk.value = BT_AlignEnabled;
-    alignChk.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    alignChk.onClick = function() { BT_AlignEnabled = alignChk.value; };
+    var manualBtn = container.add("button", [8, 526, 160, 552], "3.手动批量输出");
+    var manualInfo = container.add("statictext", [170, 528, 545, 550], "补漏用：直接填人名/称号，一次渲染多条，不用建CSV", {multiline:true});
+    manualInfo.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
 
-    container.add("statictext", [188, 526, 300, 546], "参考图层名：", {multiline:false}).graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    var refNameEdit = container.add("edittext", [300, 524, 400, 546], BT_RefLayerName);
-    refNameEdit.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    refNameEdit.onChange = function() { BT_RefLayerName = refNameEdit.text; };
-
-    container.add("statictext", [408, 526, 470, 546], "错开：", {multiline:false}).graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    var gapEdit = container.add("edittext", [470, 524, 545, 546], String(BT_Gap));
-    gapEdit.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    gapEdit.onChange = function() { var g = parseInt(gapEdit.text); if (!isNaN(g)) BT_Gap = g; };
-
-    // 第二行：称号/人名的独立水平偏移微调
-    container.add("statictext", [8, 552, 90, 572], "称号偏移：", {multiline:false}).graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    var leftOffEdit = container.add("edittext", [90, 550, 180, 572], String(BT_LeftOffset));
-    leftOffEdit.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    leftOffEdit.onChange = function() { var v = parseInt(leftOffEdit.text); if (!isNaN(v)) BT_LeftOffset = v; };
-
-    container.add("statictext", [190, 552, 270, 572], "人名偏移：", {multiline:false}).graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    var rightOffEdit = container.add("edittext", [270, 550, 360, 572], String(BT_RightOffset));
-    rightOffEdit.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
-    rightOffEdit.onChange = function() { var v = parseInt(rightOffEdit.text); if (!isNaN(v)) BT_RightOffset = v; };
-
-    container.add("statictext", [370, 552, 545, 572], "偏移：正值向右、负值向左", {multiline:false}).graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 10);
+    // ===== 输出目录 =====
+    var outLabel = container.add("statictext", [8, 562, 72, 584], "输出目录");
+    outLabel.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
+    var outEdit = container.add("edittext", [74, 560, 330, 582], BT_SettingsOutputDir);
+    outEdit.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
+    var outBrowse = container.add("button", [335, 560, 395, 582], "浏览…");
+    var outOpen = container.add("button", [400, 560, 450, 582], "打开");
+    var outHint = container.add("statictext", [455, 562, 545, 584], "空=模板路径", {multiline: true});
+    outHint.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 10);
 
     // ===== 批量处理进度 =====
-    var secProg = container.add("statictext", [8, 580, 540, 598], "━━ 批量处理进度 ━━");
+    var secProg = container.add("statictext", [8, 594, 230, 612], "━━ 批量处理进度 ━━");
     secProg.graphics.font = ScriptUI.newFont("Microsoft YaHei", "bold", 12);
+    var openAfterChk = container.add("checkbox", [240, 594, 545, 612], "渲染完成后自动打开输出目录");
+    openAfterChk.value = BT_SettingsOpenAfter;
+    openAfterChk.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
     try { secProg.graphics.foregroundColor = ScriptUI.newColor(0, 150, 90); } catch (e) {}
 
-    var progressBar = container.add("progressbar", [8, 602, 545, 622]);
+    var progressBar = container.add("progressbar", [8, 616, 545, 636]);
     progressBar.maxvalue = 1;
     progressBar.value = 0;
 
-    var progressText = container.add("statictext", [8, 626, 545, 646], "进度：0 / 0 行", {multiline:true});
+    var progressText = container.add("statictext", [8, 640, 545, 660], "进度：0 / 0 行", {multiline:true});
     progressText.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
 
-    var progressStatus = container.add("statictext", [8, 648, 545, 668], "尚未开始批量处理", {multiline:true});
+    var progressStatus = container.add("statictext", [8, 662, 545, 682], "尚未开始批量处理", {multiline:true});
     progressStatus.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
 
     // ===== 状态栏 + 帮助 =====
-    var statusText = container.add("statictext", [8, 672, 545, 694], "状态：未扫描", {multiline:true});
+    var statusText = container.add("statictext", [8, 686, 545, 708], "状态：未扫描", {multiline:true});
     statusText.graphics.font = ScriptUI.newFont("Microsoft YaHei", "regular", 11);
 
-    var helpBtn = container.add("button", [460, 698, 545, 720], "使用帮助");
+    var helpBtn = container.add("button", [455, 712, 545, 734], "使用帮助");
 
     // ---- 绑定事件 ----
     (function(ui) {
@@ -1459,6 +1724,39 @@ function BT_CreateUI() {
             BT_BatchFill(ui);
         };
 
+        ui.manualBtn.onClick = function() {
+            BT_ManualFill(ui);
+        };
+
+        ui.outBrowse.onClick = function() {
+            var f = Folder.selectDialog("选择输出目录（取消则保持当前设置）");
+            if (f) {
+                ui.outEdit.text = f.fsName;
+                BT_SettingsOutputDir = f.fsName;
+                BT_SaveSettings();
+                ui.statusText.text = "状态：输出目录已设为 " + f.fsName;
+            }
+        };
+
+        ui.outEdit.onChange = function() {
+            BT_SettingsOutputDir = BT_TrimLine(ui.outEdit.text);
+            BT_SaveSettings();
+        };
+
+        ui.outOpen.onClick = function() {
+            var p = BT_TrimLine(ui.outEdit.text);
+            if (!p) {
+                alert("还没有设置输出目录。\n留空时产物落在模板输出模块保存的路径里。");
+                return;
+            }
+            if (!BT_OpenFolderPath(p)) alert("打不开这个目录，可能不存在：\n" + p);
+        };
+
+        ui.openAfterChk.onClick = function() {
+            BT_SettingsOpenAfter = !!ui.openAfterChk.value;
+            BT_SaveSettings();
+        };
+
         ui.helpBtn.onClick = function() {
             BT_ShowHelp();
         };
@@ -1494,6 +1792,11 @@ function BT_CreateUI() {
         jumpBtn: jumpBtn,
         mapBtn: mapBtn,
         batchBtn: batchBtn,
+        manualBtn: manualBtn,
+        outEdit: outEdit,
+        outBrowse: outBrowse,
+        outOpen: outOpen,
+        openAfterChk: openAfterChk,
         helpBtn: helpBtn,
         progressBar: progressBar,
         progressText: progressText,
@@ -1539,17 +1842,26 @@ function BT_ShowHelp() {
         "二、数据驱动批量填充（核心）\n" +
         "1. 点【变量映射配置】：为每个要替换的文字层指定一个变量名（对应CSV表头）\n" +
         "2. 准备CSV文件：第一行为表头（变量名），每行是一条记录\n" +
-        "3. 点【选择CSV并批量填充】：\n" +
-        "   - 选择CSV文件\n" +
-        "   - 选择输出文件夹\n" +
-        "   - 产物文件名自动取CSV【中文名】列的值（如 白术.mov）\n" +
-        "   - 脚本自动：逐行填充→逐行验证→逐行自动渲染\n" +
-        "   - 每行渲染完成才处理下一行，全部完成即全部输出\n\n" +
-        "三、CSV格式示例\n" +
+        "3. 点【选择CSV并批量填充】：选CSV → 确认 → 自动逐行填充、验证、渲染\n" +
+        "   每行渲染完成才处理下一行，全部完成即全部输出\n\n" +
+        "三、输出目录（两种模式共用）\n" +
+        "1. 主界面那行【输出目录】：点【浏览…】选一个文件夹；留空则沿用模板输出模块自己的路径\n" +
+        "2. 设好后产物直接写进这个目录，文件名取你选的命名列的值\n" +
+        "3. 【打开】按钮随时在资源管理器里打开该目录\n" +
+        "4. 勾选【渲染完成后自动打开输出目录】，批量结束时自动弹出来\n" +
+        "5. 设置存在脚本同目录 _批量文字替换_设置.txt，下次自动带回\n\n" +
+        "四、手动批量输出（补漏用）\n" +
+        "1. 点【3.手动批量输出】\n" +
+        "2. 表格里一行一条：左边填人名，右边填称号，空格子自动跳过\n" +
+        "3. 最多 12 行，更多请走 CSV 模式\n" +
+        "4. 选好命名列（产物文件名取哪一列）\n" +
+        "5. 【留空时】选「清空文字」或「隐藏图层」：只出名字、不要称号的版本让称号留空即可\n" +
+        "6. 点【开始批量渲染】；内容自动存草稿，下次打开还在\n\n" +
+        "五、CSV格式示例\n" +
         "标题,副标题,日期,集号\n" +
         "第一集标题,副标题内容,2025-01-01,第一集\n" +
         "第二集标题,副标题内容,2025-01-02,第二集\n\n" +
-        "提示：产物文件名取“集号”列的值，如 第一集.mp4，渲染格式沿用模板设置";
+        "提示：产物文件名取你选的命名列（默认【中文名】列）的值，如 白术.mp4；格式沿用模板的输出模块设置";
     alert(help);
 }
 
